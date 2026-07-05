@@ -40,6 +40,7 @@ var (
 	tui              bool
 	style            string
 	width            uint
+	widthAuto        bool
 	showAllFiles     bool
 	showLineNumbers  bool
 	preserveNewLines bool
@@ -167,6 +168,10 @@ func validateStyle(style string) error {
 func validateOptions(cmd *cobra.Command) error {
 	// grab config values from Viper
 	width = viper.GetUint("width")
+	// A width of 0 (no flag, no config entry) means auto: the CLI detects
+	// the terminal width below, and the TUI follows the window as it
+	// resizes.
+	widthAuto = width == 0
 	mouse = viper.GetBool("mouse")
 	pager = viper.GetBool("pager")
 	tui = viper.GetBool("tui")
@@ -362,6 +367,11 @@ func runTUI(path string, content string) error {
 	cfg.ShowAllFiles = showAllFiles
 	cfg.ShowLineNumbers = showLineNumbers
 	cfg.GlamourMaxWidth = width
+	if widthAuto {
+		// Let the pager wrap to the live window width instead of the
+		// width detected at startup.
+		cfg.GlamourMaxWidth = 0
+	}
 	cfg.EnableMouse = mouse
 	cfg.PreserveNewLines = preserveNewLines
 

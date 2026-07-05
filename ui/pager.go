@@ -488,7 +488,12 @@ func glamourRender(m pagerModel, markdown string) (string, error) {
 	}
 
 	isCode := !utils.IsMarkdownFile(m.currentDocument.Note)
-	width := max(0, min(int(m.common.cfg.GlamourMaxWidth), m.viewport.Width)) //nolint:gosec
+	// GlamourMaxWidth of 0 means auto: wrap to the current window width.
+	width := m.viewport.Width
+	if mw := int(m.common.cfg.GlamourMaxWidth); mw > 0 { //nolint:gosec
+		width = min(mw, width)
+	}
+	width = max(0, width)
 	if isCode {
 		width = 0
 	}
