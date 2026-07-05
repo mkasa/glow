@@ -102,6 +102,9 @@ type pagerModel struct {
 	// it here so we can re-render it on resize.
 	currentDocument markdown
 
+	// LLM translation of the current document (the T key).
+	translation translationState
+
 	watcher *fsnotify.Watcher
 }
 
@@ -175,6 +178,7 @@ func (m *pagerModel) unload() {
 	m.state = pagerStateBrowse
 	m.viewport.SetContent("")
 	m.viewport.YOffset = 0
+	m.resetTranslation()
 	m.unwatchFile()
 }
 
@@ -235,7 +239,22 @@ func (m pagerModel) update(msg tea.Msg) (pagerModel, tea.Cmd) {
 			cmds = append(cmds, m.showStatusMessage(pagerStatusMessage{"Copied contents", false}))
 
 		case "r":
+			m.resetTranslation()
 			return m, loadLocalMarkdown(&m.currentDocument)
+
+		case "T":
+			if m.translation.showing {
+				// Back to the original. A running translation keeps going in
+				// the background so toggling forth again is instant.
+				m.translation.showing = false
+				return m, renderTranslated(m, m.sourceBody())
+			}
+			if m.translation.running || (len(m.translation.segments) > 0 && !m.translation.failed) {
+				// Results (possibly partial) are already in memory.
+				m.translation.showing = true
+				return m, renderTranslated(m, m.displayBody())
+			}
+			return m, m.startTranslation()
 
 		case "?":
 			m.toggleHelp()
@@ -256,17 +275,56 @@ func (m pagerModel) update(msg tea.Msg) (pagerModel, tea.Cmd) {
 
 	// The file was changed on disk and we're reloading it
 	case reloadMsg:
+		m.resetTranslation()
 		return m, loadLocalMarkdown(&m.currentDocument)
 
 	// We've finished editing the document, potentially making changes. Let's
 	// retrieve the latest version of the document so that we display
 	// up-to-date contents.
 	case editorFinishedMsg:
+		m.resetTranslation()
 		return m, loadLocalMarkdown(&m.currentDocument)
+
+	// A translated batch arrived from the translation worker pool
+	case batchResultMsg:
+		if msg.generation != m.translation.generation {
+			return m, nil // stale worker; a newer run owns the view
+		}
+		if msg.err != nil {
+			m.translation.running = false
+			m.translation.failed = true
+			return m, m.showStatusMessage(pagerStatusMessage{msg.err.Error(), true})
+		}
+		if msg.done {
+			m.translation.running = false
+			return m, nil
+		}
+		m.translation.results[msg.index] = msg.text
+		m.translation.done++
+		cmds = append(cmds, awaitBatch(m.translation.ch))
+		if m.translation.showing {
+			cmds = append(cmds, renderTranslated(m, m.displayBody()))
+		}
+		return m, tea.Batch(cmds...)
+
+	// A translation-driven re-render finished. Unlike contentRenderedMsg
+	// this must not re-arm the file watcher.
+	case translatedContentRenderedMsg:
+		m.setContent(string(msg))
+		if m.viewport.PastBottom() {
+			m.viewport.GotoBottom()
+		}
+		if m.viewport.HighPerformanceRendering {
+			cmds = append(cmds, viewport.Sync(m.viewport))
+		}
+		return m, tea.Batch(cmds...)
 
 	// We've received terminal dimensions, either for the first time or
 	// after a resize
 	case tea.WindowSizeMsg:
+		if m.translation.showing {
+			return m, renderTranslated(m, m.displayBody())
+		}
 		return m, renderWithGlamour(m, m.currentDocument.Body)
 
 	case statusMessageTimeoutMsg:
@@ -327,7 +385,7 @@ func (m pagerModel) statusBarView(b *strings.Builder) {
 	if showStatusMessage {
 		note = m.statusMessage
 	} else {
-		note = m.currentDocument.Note
+		note = m.translationStatusNote(m.currentDocument.Note)
 	}
 	note = truncate.StringWithTail(" "+note+" ", uint(max(0, //nolint:gosec
 		m.common.width-
@@ -372,6 +430,7 @@ func (m pagerModel) helpView() (s string) {
 		"c       copy contents",
 		"e       edit this document",
 		"r       reload this document",
+		"T       translate (toggle)",
 		"esc     back to files",
 		"q       quit",
 	}
@@ -382,10 +441,12 @@ func (m pagerModel) helpView() (s string) {
 	s += "b/pgup   page up             " + col1[2] + "\n"
 	s += "f/pgdn   page down           " + col1[3] + "\n"
 	s += "u        ½ page up           " + col1[4] + "\n"
-	s += "d        ½ page down         "
+	s += "d        ½ page down         " + col1[5] + "\n"
+	s += "                             " + col1[6] + "\n"
+	s += "                             "
 
-	if len(col1) > 5 {
-		s += col1[5]
+	if len(col1) > 7 {
+		s += col1[7]
 	}
 
 	s = indent(s, 2)
