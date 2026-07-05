@@ -17,4 +17,11 @@ type Config struct {
 	// For debugging the UI
 	HighPerformancePager bool `env:"GLOW_HIGH_PERFORMANCE_PAGER" envDefault:"true"`
 	GlamourEnabled       bool `env:"GLOW_ENABLE_GLAMOUR"         envDefault:"true"`
+
+	// LLM translation (see internal/translate)
+	LLMProvider     string `env:"GLOW_LLM_PROVIDER"`
+	LLMModel        string `env:"GLOW_LLM_MODEL"`
+	DestinationLang string `env:"GLOW_DESTINATION_LANG"`
+	LLMBatchSize    int    `env:"GLOW_LLM_BATCH_SIZE" envDefault:"3"`
+	LLMParallel     int    `env:"GLOW_LLM_PARALLEL"   envDefault:"4"`
 }

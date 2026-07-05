@@ -131,6 +131,41 @@ Markdown files can be read with Glow's high-performance pager. Most of the
 keystrokes you know from `less` are the same, but you can press `?` to list
 the hotkeys.
 
+### Translating documents
+
+While reading a document in the TUI, press `T` to translate it with an LLM.
+The original is shown first and translated sections are spliced in as they
+arrive; press `T` again to toggle back to the original at any time. Code
+blocks are always left verbatim.
+
+Set the target language and credentials for at least one provider:
+
+```bash
+# Target language (any locale code: ja, ja_JP, en_US, de, ...)
+export GLOW_DESTINATION_LANG=ja
+
+# Providers, tried in this order:
+export AZURE_OPENAI_API_KEY=...   # plus AZURE_OPENAI_ENDPOINT and AZURE_MODEL
+export OPENAI_API_KEY=...         # model via OPENAI_MODEL (default: gpt-4o-mini)
+export ANTHROPIC_API_KEY=...      # model via ANTHROPIC_MODEL (default: claude-opus-4-8)
+
+glow -t README.md
+```
+
+More knobs, all optional:
+
+| Variable              | Effect                                                     |
+| --------------------- | ---------------------------------------------------------- |
+| `GLOW_LLM_PROVIDER`   | Force a provider: `azure`, `openai`, or `anthropic`        |
+| `GLOW_LLM_MODEL`      | Override the model of whichever provider is selected       |
+| `GLOW_LLM_BATCH_SIZE` | Paragraphs sent per request (default `3`)                  |
+| `GLOW_LLM_PARALLEL`   | Concurrent translation requests (default `4`)              |
+
+Each request includes the preceding document text as context for consistent
+terminology. Results are cached in a SQLite database under your cache
+directory, so re-reading a document (or retrying after an error) doesn't call
+the API again.
+
 ## The CLI
 
 In addition to a TUI, Glow has a CLI for working with Markdown. To format a
