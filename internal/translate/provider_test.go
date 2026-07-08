@@ -57,6 +57,21 @@ func TestOpenAITranslate(t *testing.T) {
 	}
 }
 
+func TestChatCompletionsURL(t *testing.T) {
+	cases := map[string]string{
+		"https://api.openai.com":                    "https://api.openai.com/v1/chat/completions",
+		"https://api.openai.com/":                   "https://api.openai.com/v1/chat/completions",
+		"http://127.0.0.1:8000/v1":                  "http://127.0.0.1:8000/v1/chat/completions",
+		"http://127.0.0.1:8000/v1/":                 "http://127.0.0.1:8000/v1/chat/completions",
+		"http://127.0.0.1:8000/v1/chat/completions": "http://127.0.0.1:8000/v1/chat/completions",
+	}
+	for base, want := range cases {
+		if got := chatCompletionsURL(base); got != want {
+			t.Errorf("chatCompletionsURL(%q) = %q, want %q", base, got, want)
+		}
+	}
+}
+
 func TestAzureTranslate(t *testing.T) {
 	var gotBody map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

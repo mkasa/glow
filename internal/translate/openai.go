@@ -27,8 +27,25 @@ func newOpenAI(key, base, model string) *openAIProvider {
 	return &openAIProvider{
 		name:  "openai",
 		key:   key,
-		url:   strings.TrimSuffix(base, "/") + "/v1/chat/completions",
+		url:   chatCompletionsURL(base),
 		model: model,
+	}
+}
+
+// chatCompletionsURL derives the chat-completions endpoint from a base URL,
+// tolerating the several shapes people configure: a bare host
+// (https://api.openai.com), an SDK-style base that already includes the
+// version path (http://127.0.0.1:8000/v1, the OpenAI/vLLM convention), or the
+// full endpoint. This avoids emitting a doubled ".../v1/v1/chat/completions".
+func chatCompletionsURL(base string) string {
+	b := strings.TrimSuffix(base, "/")
+	switch {
+	case strings.HasSuffix(b, "/chat/completions"):
+		return b
+	case strings.HasSuffix(b, "/v1"):
+		return b + "/chat/completions"
+	default:
+		return b + "/v1/chat/completions"
 	}
 }
 
