@@ -7,11 +7,10 @@ import (
 	"sync"
 	"sync/atomic"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/glow/v3/internal/translate"
+	"charm.land/glow/v3/utils"
 	"github.com/charmbracelet/log"
-
-	"github.com/charmbracelet/glow/v2/internal/translate"
-	"github.com/charmbracelet/glow/v2/utils"
 )
 
 // batchResultMsg carries one translated batch from the worker pool (or a
