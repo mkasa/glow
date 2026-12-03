@@ -10,7 +10,7 @@ name: mkasa-release
 #
 #   Linux:  built inside a RHEL 8 (UBI 8) container, static (CGO_ENABLED=0).
 #           mise installs these: "github:mkasa/glow".
-#   macOS:  built on a macOS runner (pure Go). Homebrew installs these:
+#   macOS:  built on a macOS (Intel) runner (pure Go). Homebrew installs these:
 #           mkasa/tap/glow.
 
 on:
@@ -100,7 +100,11 @@ jobs:
 
   macos:
     needs: meta
-    runs-on: macos-latest
+    # Intel runner: hosted macOS arm64 runners are often unavailable
+    # ("not acquired by Runner ... capacity constraints"). Both arches are
+    # built here; the native (amd64) one is smoke-tested.
+    runs-on: macos-15-intel
+    timeout-minutes: 30
     env:
       VERSION: ${{ needs.meta.outputs.version }}
     steps:
