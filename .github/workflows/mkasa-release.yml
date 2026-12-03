@@ -128,8 +128,10 @@ jobs:
           ./out-$arch/glow --version | tee version.txt
           grep -qF "glow version ${VERSION}" version.txt
           printf '# Hello\n\n- item\n' > smoke.md
-          ./out-$arch/glow -s dark -w 60 smoke.md | tee rendered.txt
+          # glow reads stdin instead of the file when stdin is a pipe.
+          ./out-$arch/glow -s dark -w 60 smoke.md </dev/null | tee rendered.txt
           grep -q Hello rendered.txt
+          grep -q item rendered.txt
       - name: Package
         run: |
           for arch in arm64 amd64; do
