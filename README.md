@@ -25,6 +25,19 @@ Git repository.
 
 ## Installation
 
+### mkasa fork
+
+Prebuilt binaries of this fork are published on its
+[releases page](https://github.com/mkasa/glow/releases).
+
+```bash
+# macOS
+brew tap mkasa/tap && brew trust mkasa/tap && brew install mkasa/tap/glow
+
+# Linux (with mise)
+mise use -g github:mkasa/glow
+```
+
 ### Package Manager
 
 ```bash

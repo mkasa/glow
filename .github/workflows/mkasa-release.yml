@@ -1,0 +1,222 @@
+name: mkasa-release
+
+# Release workflow of the mkasa fork (upstream's goreleaser workflow is
+# disabled in this fork with `gh workflow disable`).
+#
+# Push a tag such as v2.1.2-mkasa.1 to build the binaries, publish a GitHub
+# Release on mkasa/glow and update Formula/glow.rb in mkasa/homebrew-tap.
+# Running it by hand (workflow_dispatch) is a dry run: it builds, smoke-tests,
+# packages and prints the formula, and publishes nothing.
+#
+#   Linux:  built inside a RHEL 8 (UBI 8) container, static (CGO_ENABLED=0).
+#           mise installs these: "github:mkasa/glow".
+#   macOS:  built on a macOS runner (pure Go). Homebrew installs these:
+#           mkasa/tap/glow.
+
+on:
+  push:
+    tags: ["v*-mkasa.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  meta:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: v
+        name: Version
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then
+            tag="${GITHUB_REF_NAME}"
+          else
+            # Dry run: what the next tag would look like.
+            tag="$(git describe --tags --abbrev=0)-mkasa.0"
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag} version=${tag#v}"
+
+  linux:
+    needs: meta
+    strategy:
+      matrix:
+        include:
+          - goarch: amd64
+            runner: ubuntu-24.04
+          - goarch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build in RHEL 8
+        run: |
+          mkdir -p out
+          docker run --rm -v "$PWD":/src -w /src \
+            registry.access.redhat.com/ubi8/ubi:latest \
+            scripts/build-in-rhel8.sh "${VERSION}" "${GITHUB_SHA}" "${{ matrix.goarch }}" out/glow
+      - name: Check glibc symbol versions (max 2.28)
+        run: |
+          file out/glow
+          if objdump -T out/glow > syms.txt 2>&1; then
+            max="$(grep -o 'GLIBC_[0-9.]*' syms.txt | sed 's/GLIBC_//' | sort -uV | tail -n1)"
+            echo "max GLIBC symbol version: ${max:-none}"
+            if [ -n "$max" ] && [ "$(printf '%s\n2.28\n' "$max" | sort -V | tail -n1)" != 2.28 ]; then
+              echo "::error::binary needs GLIBC_${max} (> 2.28)"; exit 1
+            fi
+          else
+            cat syms.txt
+            echo "max GLIBC symbol version: none (static binary)"
+          fi
+      - name: Smoke test
+        run: |
+          printf '# Hello\n\nThis is **glow** %s.\n\n- item\n' "${VERSION}" > out/smoke.md
+          for image in registry.access.redhat.com/ubi8/ubi registry.access.redhat.com/ubi9/ubi ubuntu:24.04 ubuntu:26.04; do
+            echo "::group::${image}"
+            docker run --rm -v "$PWD/out":/t -w /t "${image}" sh -euxc '
+              ./glow --version | tee version.txt
+              grep -qF "glow version ${0}" version.txt
+              ./glow -s dark -w 60 smoke.md | tee rendered.txt
+              grep -q Hello rendered.txt
+              grep -q item rendered.txt
+            ' "${VERSION}"
+            echo "::endgroup::"
+          done
+      - name: Package
+        run: tar -C out -czf glow-linux-${{ matrix.goarch }}.tar.gz glow
+      - uses: actions/upload-artifact@v4
+        with:
+          name: glow-linux-${{ matrix.goarch }}
+          path: glow-linux-${{ matrix.goarch }}.tar.gz
+
+  macos:
+    needs: meta
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build
+        run: |
+          for arch in arm64 amd64; do
+            mkdir -p "out-$arch"
+            CGO_ENABLED=0 GOOS=darwin GOARCH=$arch \
+              go build -trimpath \
+              -ldflags "-s -w -X main.Version=${VERSION} -X main.CommitSHA=${GITHUB_SHA}" \
+              -o "out-$arch/glow" .
+            file "out-$arch/glow"
+          done
+      - name: Smoke test (native arch)
+        run: |
+          arch="$(uname -m)"; [ "$arch" = x86_64 ] && arch=amd64
+          ./out-$arch/glow --version | tee version.txt
+          grep -qF "glow version ${VERSION}" version.txt
+          printf '# Hello\n\n- item\n' > smoke.md
+          ./out-$arch/glow -s dark -w 60 smoke.md | tee rendered.txt
+          grep -q Hello rendered.txt
+      - name: Package
+        run: |
+          for arch in arm64 amd64; do
+            tar -C "out-$arch" -czf "glow-darwin-$arch.tar.gz" glow
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: glow-darwin
+          path: glow-darwin-*.tar.gz
+
+  package:
+    needs: [meta, linux, macos]
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ needs.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: |
+          ls -l
+          for f in glow-linux-amd64 glow-linux-arm64 glow-darwin-amd64 glow-darwin-arm64; do
+            echo "$f.tar.gz:"; tar -tzvf "$f.tar.gz"
+          done
+          sha256sum glow-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+      - name: Formula (preview)
+        run: scripts/homebrew-formula.sh "${TAG}" dist/SHA256SUMS | tee glow.rb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: dist
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/*.tar.gz dist/SHA256SUMS \
+            --repo "${GITHUB_REPOSITORY}" --title "${GITHUB_REF_NAME}" \
+            --notes "glow ${GITHUB_REF_NAME} (mkasa fork build). Install: brew install mkasa/tap/glow or mise use -g github:mkasa/glow" \
+            --latest
+
+  homebrew:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: release
+    runs-on: ubuntu-24.04
+    env:
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: dist
+      - name: Update mkasa/homebrew-tap
+        run: |
+          if [ -z "${TAP_TOKEN}" ]; then
+            echo "::error::HOMEBREW_TAP_TOKEN secret is not set; cannot update mkasa/homebrew-tap"
+            exit 1
+          fi
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/mkasa/homebrew-tap.git" tap
+          mkdir -p tap/Formula
+          scripts/homebrew-formula.sh "${GITHUB_REF_NAME}" dist/SHA256SUMS > tap/Formula/glow.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/glow.rb
+          if git diff --cached --quiet; then
+            echo "Formula unchanged"; exit 0
+          fi
+          git commit -m "glow ${GITHUB_REF_NAME}"
+          for i in 1 2 3 4 5; do
+            if git push origin HEAD; then exit 0; fi
+            echo "push failed (attempt $i), rebasing and retrying"
+            sleep $((i * 5))
+            git pull --rebase
+          done
+          echo "::error::could not push to mkasa/homebrew-tap after 5 attempts"
+          exit 1
