@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"unicode/utf8"
 )
 
@@ -29,13 +30,13 @@ func TruncateContext(context string) string {
 // NUL separators prevent field-boundary ambiguity.
 func CacheKey(model, targetLang, context, source string) string {
 	h := sha256.New()
-	h.Write([]byte(model))
+	_, _ = io.WriteString(h, model)
 	h.Write([]byte{0})
-	h.Write([]byte(targetLang))
+	_, _ = io.WriteString(h, targetLang)
 	h.Write([]byte{0})
-	h.Write([]byte(context))
+	_, _ = io.WriteString(h, context)
 	h.Write([]byte{0})
-	h.Write([]byte(source))
+	_, _ = io.WriteString(h, source)
 	return hex.EncodeToString(h.Sum(nil))
 }
 

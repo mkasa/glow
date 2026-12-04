@@ -3,6 +3,7 @@ package translate
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -28,7 +29,7 @@ func TestOpenAITranslate(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
 			t.Errorf("decode body: %v", err)
 		}
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"こんにちは世界。"},"finish_reason":"stop"}]}`))
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"こんにちは世界。"},"finish_reason":"stop"}]}`)
 	}))
 	defer srv.Close()
 
@@ -91,7 +92,7 @@ func TestAzureTranslate(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
 			t.Errorf("decode body: %v", err)
 		}
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"訳文"},"finish_reason":"stop"}]}`))
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"訳文"},"finish_reason":"stop"}]}`)
 	}))
 	defer srv.Close()
 
@@ -123,7 +124,7 @@ func TestAnthropicTranslate(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
 			t.Errorf("decode body: %v", err)
 		}
-		_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"こん"},{"type":"text","text":"にちは"}],"stop_reason":"end_turn"}`))
+		_, _ = io.WriteString(w, `{"content":[{"type":"text","text":"こん"},{"type":"text","text":"にちは"}],"stop_reason":"end_turn"}`)
 	}))
 	defer srv.Close()
 
@@ -148,7 +149,7 @@ func TestAnthropicTranslate(t *testing.T) {
 
 func TestAnthropicMaxTokensStop(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"partial"}],"stop_reason":"max_tokens"}`))
+		_, _ = io.WriteString(w, `{"content":[{"type":"text","text":"partial"}],"stop_reason":"max_tokens"}`)
 	}))
 	defer srv.Close()
 
@@ -162,7 +163,7 @@ func TestAnthropicMaxTokensStop(t *testing.T) {
 func TestErrorEnvelopes(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"error":{"message":"bad key","type":"authentication_error"}}`))
+		_, _ = io.WriteString(w, `{"error":{"message":"bad key","type":"authentication_error"}}`)
 	}))
 	defer srv.Close()
 
@@ -185,7 +186,7 @@ func TestRetryOn429(t *testing.T) {
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`))
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`)
 	}))
 	defer srv.Close()
 
