@@ -27,7 +27,10 @@ type batchResultMsg struct {
 // distinct: the contentRenderedMsg handler re-arms the fsnotify file watcher
 // on every receipt, and translation re-renders the document once per
 // arriving batch.
-type translatedContentRenderedMsg string
+type translatedContentRenderedMsg struct {
+	content  string
+	graphics []string
+}
 
 // translationState tracks one translation run of the current document. It
 // holds only value fields and reference types, so it stays coherent across
@@ -264,12 +267,14 @@ func awaitBatch(ch <-chan batchResultMsg) tea.Cmd {
 // but returns a msg that does not re-arm the file watcher.
 func renderTranslated(m pagerModel, body string) tea.Cmd {
 	return func() tea.Msg {
-		s, err := glamourRender(m, body)
+		// Remote images are included once the document's own rendering
+		// pass has fetched them; they then come from the image cache.
+		s, graphics, err := glamourRender(m, body, m.remoteImagesLoaded)
 		if err != nil {
 			log.Error("error rendering with Glamour", "error", err)
 			return errMsg{err}
 		}
-		return translatedContentRenderedMsg(s)
+		return translatedContentRenderedMsg{content: s, graphics: graphics}
 	}
 }
 

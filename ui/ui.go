@@ -9,8 +9,10 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/glamour/v2/ansi"
 	"charm.land/glow/v3/utils"
 	"github.com/charmbracelet/log"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/muesli/gitcha"
 )
 
@@ -23,8 +25,9 @@ var markdownExtensions = []string{
 	"*.md", "*.mdown", "*.mkdn", "*.mkd", "*.markdown",
 }
 
-// NewProgram returns a new Tea program.
-func NewProgram(cfg Config, content string) *tea.Program {
+// NewProgram returns a new Tea program. The returned cleanup function
+// restores the terminal state and must be called after the program exits.
+func NewProgram(cfg Config, content string) (*tea.Program, func()) {
 	log.Debug(
 		"Starting glow",
 		"glamour",
@@ -32,7 +35,21 @@ func NewProgram(cfg Config, content string) *tea.Program {
 	)
 
 	m := newModel(cfg, content)
-	return tea.NewProgram(m)
+
+	if utils.TextSizingEnabled() {
+		if tty, state, err := openRawTerminal(); err == nil {
+			painter := newRawPainter(os.Stdout, tty, state, cfg.EnableMouse)
+			prog := tea.NewProgram(
+				paintModel{inner: m, painter: painter},
+				tea.WithoutRenderer(),
+				tea.WithInput(tty),
+			)
+			painter.watchResize(prog)
+			return prog, painter.stop
+		}
+	}
+
+	return tea.NewProgram(m), func() {}
 }
 
 type errMsg struct{ err error }
@@ -83,6 +100,12 @@ type commonModel struct {
 	width  int
 	height int
 	styles Styles
+
+	// imageProtocol is the graphics protocol resolved for the TUI. It is
+	// ImageProtocolNone until the terminal is known to support displaying
+	// images (see the kitty graphics query in model.Init), at which point
+	// documents are re-rendered with it.
+	imageProtocol ansi.ImageProtocol
 }
 
 type model struct {
@@ -119,6 +142,14 @@ func newModel(cfg Config, content string) tea.Model {
 		cfg:    cfg,
 		styles: newStyles(true),
 	}
+	if cfg.Images {
+		switch cfg.ImageProtocol {
+		case utils.ImageProtocolKitty:
+			common.imageProtocol = ansi.ImageProtocolKittyPlaceholders
+		case utils.ImageProtocolNone:
+			common.imageProtocol = ansi.ImageProtocolNone
+		}
+	}
 
 	m := model{
 		common: &common,
@@ -148,10 +179,23 @@ func newModel(cfg Config, content string) tea.Model {
 	} else {
 		cwd, _ := os.Getwd()
 		m.state = stateShowDocument
+		// Keep the raw body around so the pager can re-render the document
+		// on resize or when image support gets enabled mid-session.
+		body := content
+		if body == "" {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				log.Error("unable to read file", "file", path, "error", err)
+				m.fatalErr = err
+				return m
+			}
+			body = string(b)
+		}
 		m.pager.currentDocument = markdown{
 			localPath: path,
 			Note:      stripAbsolutePath(path, cwd),
 			Modtime:   info.ModTime(),
+			Body:      string(utils.RemoveFrontmatter([]byte(body))),
 		}
 	}
 
@@ -161,18 +205,24 @@ func newModel(cfg Config, content string) tea.Model {
 func (m model) Init() tea.Cmd {
 	cmds := []tea.Cmd{m.stash.spinner.Tick, tea.RequestBackgroundColor}
 
+	// Detect support for the kitty graphics protocol by querying the
+	// terminal. The response arrives as a uv.KittyGraphicsEvent.
+	if m.common.cfg.Images && m.common.cfg.ImageProtocol == utils.ImageProtocolAuto {
+		cmds = append(cmds, tea.Raw(utils.GraphicsQuery()))
+	}
+
 	switch m.state {
 	case stateShowStash:
 		cmds = append(cmds, findLocalFiles(*m.common))
 	case stateShowDocument:
-		if m.pager.currentDocument.localPath != "" {
-			// Load through the regular path so currentDocument.Body is
-			// populated (copying and translation depend on it).
-			cmds = append(cmds, loadLocalMarkdown(&m.pager.currentDocument))
-		} else {
-			body := string(utils.RemoveFrontmatter([]byte(m.pager.currentDocument.Body)))
-			cmds = append(cmds, renderWithGlamour(m.pager, body))
+		// newModel has populated currentDocument.Body (copying and
+		// translation depend on it), and removed a local file's front
+		// matter already. Content given directly still has its own.
+		body := m.pager.currentDocument.Body
+		if m.pager.currentDocument.localPath == "" {
+			body = string(utils.RemoveFrontmatter([]byte(body)))
 		}
+		cmds = append(cmds, renderWithGlamour(m.pager, body))
 	}
 
 	return tea.Batch(cmds...)
@@ -254,9 +304,22 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case fetchedMarkdownMsg:
 		// We've loaded a markdown file's contents for rendering
 		m.pager.resetTranslation()
-		m.pager.currentDocument = *msg
+		m.pager.setDocument(*msg)
 		body := string(utils.RemoveFrontmatter([]byte(msg.Body)))
 		cmds = append(cmds, renderWithGlamour(m.pager, body))
+
+	case uv.KittyGraphicsEvent:
+		// The terminal answered our kitty graphics query from Init. Enable
+		// images and re-render the current document, if any, with them.
+		if m.common.cfg.Images && m.common.imageProtocol == ansi.ImageProtocolNone &&
+			utils.KittyGraphicsOK(msg.Options.ID, msg.Payload) {
+			m.common.imageProtocol = ansi.ImageProtocolKittyPlaceholders
+			log.Debug("terminal supports the kitty graphics protocol")
+			if m.state == stateShowDocument {
+				body := string(utils.RemoveFrontmatter([]byte(m.pager.currentDocument.Body)))
+				cmds = append(cmds, renderWithGlamour(m.pager, body))
+			}
+		}
 
 	case contentRenderedMsg:
 		m.state = stateShowDocument
@@ -308,7 +371,7 @@ func (m model) View() tea.View {
 	var content string
 	switch {
 	case m.fatalErr != nil:
-		content = errorView(m.common.styles, m.fatalErr, true)
+		content = fillHeight(errorView(m.common.styles, m.fatalErr, true), m.common.height)
 	case m.state == stateShowDocument:
 		content = m.pager.View()
 	default:
@@ -421,6 +484,18 @@ func stripAbsolutePath(fullPath, cwd string) string {
 	fp, _ := filepath.EvalSymlinks(fullPath)
 	cp, _ := filepath.EvalSymlinks(cwd)
 	return strings.ReplaceAll(fp, cp+string(os.PathSeparator), "")
+}
+
+// fillHeight pads a view with newlines so that it fills the given number of
+// terminal lines. Views that don't cover the whole terminal leave whatever the
+// previous frame drew on screen, which is visible as stale lines, e.g. the
+// status bar of a document stuck at the bottom after going back to the stash.
+func fillHeight(s string, height int) string {
+	missing := height - (strings.Count(s, "\n") + 1)
+	if height <= 0 || missing <= 0 {
+		return s
+	}
+	return s + strings.Repeat("\n", missing)
 }
 
 // Lightweight version of reflow's indent function.
